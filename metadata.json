@@ -1,0 +1,6 @@
+{
+  "name": "Sankalpa",
+  "description": "Family and personal goal tracker, financial discipline ledger, mistake reflection log, and Gmail digest studio for Satya, Sai, and Annapurna.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

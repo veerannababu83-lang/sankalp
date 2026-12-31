@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "Goal": {
+      "title": "Goal",
+      "description": "A personal, family, health, career, or finance goal belonging to an authenticated user.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "ownerPerson": {
+          "type": "string",
+          "enum": ["Satya", "Sai", "Annapurna", "Family", "Finance"]
+        },
+        "category": {
+          "type": "string",
+          "enum": ["Priority", "Exam", "Career", "Health", "Household", "Finance", "Personal", "Relationships"]
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["urgent", "high", "medium", "planned"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "future", "done"]
+        },
+        "targetDate": { "type": "string", "maxLength": 40 },
+        "targetLabel": { "type": "string", "maxLength": 80 },
+        "progressScore": { "type": "number" },
+        "completedDate": { "type": "string", "maxLength": 40 },
+        "completionNotes": { "type": "string", "maxLength": 1500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "description",
+        "ownerPerson",
+        "category",
+        "priority",
+        "status",
+        "targetDate",
+        "targetLabel",
+        "progressScore",
+        "completedDate",
+        "completionNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LossEntry": {
+      "title": "LossEntry",
+      "description": "Recorded financial loss, health damage, or life mistake with lessons learned.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "lossType": {
+          "type": "string",
+          "enum": ["stock", "rent", "health", "relationship", "other"]
+        },
+        "amountInr": { "type": "number" },
+        "whatHappened": { "type": "string", "maxLength": 1000 },
+        "lessonLearned": { "type": "string", "maxLength": 1000 },
+        "dateLabel": { "type": "string", "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "lossType",
+        "amountInr",
+        "whatHappened",
+        "lessonLearned",
+        "dateLabel",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TradeEntry": {
+      "title": "TradeEntry",
+      "description": "Daily stock trade and profit/loss entry enforcing stop-loss discipline.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tradeDate": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$", "maxLength": 10 },
+        "instrument": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "investedInr": { "type": "number" },
+        "profitLossInr": { "type": "number" },
+        "stopLossSet": { "type": "boolean" },
+        "exitedOnProfit": { "type": "boolean" },
+        "movedToSeparateAccount": { "type": "boolean" },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "tradeDate",
+        "instrument",
+        "investedInr",
+        "profitLossInr",
+        "stopLossSet",
+        "exitedOnProfit",
+        "movedToSeparateAccount",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "BudgetItem": {
+      "title": "BudgetItem",
+      "description": "Monthly needed money, reviewed money, or daily OD and credit card check entry.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "monthKey": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "maxLength": 7 },
+        "bucket": {
+          "type": "string",
+          "enum": ["needed", "reviewed", "od_credit_check"]
+        },
+        "title": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "amountInr": { "type": "number" },
+        "verified": { "type": "boolean" },
+        "dateLabel": { "type": "string", "maxLength": 60 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "monthKey",
+        "bucket",
+        "title",
+        "amountInr",
+        "verified",
+        "dateLabel",
+        "notes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "DigestSettings": {
+      "title": "DigestSettings",
+      "description": "User email digest preferences, recipients, schedule, and seed sentinel.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "recipients": { "type": "array" },
+        "dailyDays": { "type": "array" },
+        "dailyEnabled": { "type": "boolean" },
+        "weeklyEnabled": { "type": "boolean" },
+        "weeklyDay": { "type": "string", "maxLength": 20 },
+        "monthlyEnabled": { "type": "boolean" },
+        "monthlyDay": { "type": "number" },
+        "preferredTime": { "type": "string", "maxLength": 10 },
+        "appscReadinessScore": { "type": "number" },
+        "seededInitialPlan": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "recipients",
+        "dailyDays",
+        "dailyEnabled",
+        "weeklyEnabled",
+        "weeklyDay",
+        "monthlyEnabled",
+        "monthlyDay",
+        "preferredTime",
+        "appscReadinessScore",
+        "seededInitialPlan",
+        "updatedAt"
+      ]
+    },
+    "DigestLog": {
+      "title": "DigestLog",
+      "description": "Audit log of digest emails sent via Gmail.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "digestType": {
+          "type": "string",
+          "enum": ["daily", "weekly", "monthly"]
+        },
+        "recipients": { "type": "array" },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "sentAtIso": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "summaryText": { "type": "string", "maxLength": 600 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "digestType",
+        "recipients",
+        "subject",
+        "sentAtIso",
+        "summaryText",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "Per-user active, future, and completed goals with dates and notes."
+    },
+    "/users/{userId}/losses/{lossId}": {
+      "schema": { "$ref": "#/entities/LossEntry" },
+      "description": "Per-user stock losses, rent loss, health and relationship mistakes."
+    },
+    "/users/{userId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeEntry" },
+      "description": "Per-user daily stock trades with stop-loss and profit account checks."
+    },
+    "/users/{userId}/budgetItems/{itemId}": {
+      "schema": { "$ref": "#/entities/BudgetItem" },
+      "description": "Per-user monthly needed money, reviewed money, and OD/credit card checks."
+    },
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DigestSettings" },
+      "description": "Per-user digest email recipients, schedule, and seed flag."
+    },
+    "/users/{userId}/digestLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DigestLog" },
+      "description": "Per-user record of sent Gmail digest emails."
+    }
+  }
+}

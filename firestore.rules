@@ -1,0 +1,304 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core hardened primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.uid == userId;
+    }
+
+    function isValidGoal(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'description', 'ownerPerson', 'category',
+          'priority', 'status', 'targetDate', 'targetLabel',
+          'progressScore', 'completedDate', 'completionNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'description', 'ownerPerson', 'category',
+          'priority', 'status', 'targetDate', 'targetLabel',
+          'progressScore', 'completedDate', 'completionNotes',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.description is string && data.description.size() <= 1200
+        && data.ownerPerson in ['Satya', 'Sai', 'Annapurna', 'Family', 'Finance']
+        && data.category in ['Priority', 'Exam', 'Career', 'Health', 'Household', 'Finance', 'Personal', 'Relationships']
+        && data.priority in ['urgent', 'high', 'medium', 'planned']
+        && data.status in ['active', 'future', 'done']
+        && data.targetDate is string && data.targetDate.size() <= 40
+        && data.targetLabel is string && data.targetLabel.size() <= 80
+        && data.progressScore is number && data.progressScore >= 0 && data.progressScore <= 100
+        && data.completedDate is string && data.completedDate.size() <= 40
+        && data.completionNotes is string && data.completionNotes.size() <= 1500
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLoss(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'title', 'lossType', 'amountInr',
+          'whatHappened', 'lessonLearned', 'dateLabel',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'title', 'lossType', 'amountInr',
+          'whatHappened', 'lessonLearned', 'dateLabel',
+          'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.lossType in ['stock', 'rent', 'health', 'relationship', 'other']
+        && data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 1000000000
+        && data.whatHappened is string && data.whatHappened.size() <= 1000
+        && data.lessonLearned is string && data.lessonLearned.size() <= 1000
+        && data.dateLabel is string && data.dateLabel.size() <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTrade(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'tradeDate', 'instrument', 'investedInr',
+          'profitLossInr', 'stopLossSet', 'exitedOnProfit',
+          'movedToSeparateAccount', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'tradeDate', 'instrument', 'investedInr',
+          'profitLossInr', 'stopLossSet', 'exitedOnProfit',
+          'movedToSeparateAccount', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.tradeDate is string && data.tradeDate.size() == 10 && data.tradeDate.matches('^\\d{4}-\\d{2}-\\d{2}$')
+        && data.instrument is string && data.instrument.size() >= 1 && data.instrument.size() <= 120
+        && data.investedInr is number && data.investedInr >= 0 && data.investedInr <= 1000000000
+        && data.profitLossInr is number && data.profitLossInr >= -1000000000 && data.profitLossInr <= 1000000000
+        && data.stopLossSet is bool
+        && data.exitedOnProfit is bool
+        && data.movedToSeparateAccount is bool
+        && data.notes is string && data.notes.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBudgetItem(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'monthKey', 'bucket', 'title', 'amountInr',
+          'verified', 'dateLabel', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'monthKey', 'bucket', 'title', 'amountInr',
+          'verified', 'dateLabel', 'notes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.monthKey is string && data.monthKey.size() == 7 && data.monthKey.matches('^\\d{4}-\\d{2}$')
+        && data.bucket in ['needed', 'reviewed', 'od_credit_check']
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.amountInr is number && data.amountInr >= 0 && data.amountInr <= 1000000000
+        && data.verified is bool
+        && data.dateLabel is string && data.dateLabel.size() <= 60
+        && data.notes is string && data.notes.size() <= 600
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDigestSettings(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'recipients', 'dailyDays', 'dailyEnabled',
+          'weeklyEnabled', 'weeklyDay', 'monthlyEnabled', 'monthlyDay',
+          'preferredTime', 'appscReadinessScore', 'seededInitialPlan', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'recipients', 'dailyDays', 'dailyEnabled',
+          'weeklyEnabled', 'weeklyDay', 'monthlyEnabled', 'monthlyDay',
+          'preferredTime', 'appscReadinessScore', 'seededInitialPlan', 'updatedAt'
+        ])
+        && data.ownerId == userId
+        && data.recipients is list && data.recipients.size() >= 1 && data.recipients.size() <= 5
+        && data.recipients[0] is string && data.recipients[0].size() <= 160
+        && data.dailyDays is list && data.dailyDays.size() <= 7
+        && (data.dailyDays.size() == 0 || data.dailyDays[0] is string)
+        && data.dailyEnabled is bool
+        && data.weeklyEnabled is bool
+        && data.weeklyDay is string && data.weeklyDay.size() >= 1 && data.weeklyDay.size() <= 20
+        && data.monthlyEnabled is bool
+        && data.monthlyDay is number && data.monthlyDay >= 1 && data.monthlyDay <= 28
+        && data.preferredTime is string && data.preferredTime.size() >= 1 && data.preferredTime.size() <= 10
+        && data.appscReadinessScore is number && data.appscReadinessScore >= 0 && data.appscReadinessScore <= 100
+        && data.seededInitialPlan is bool
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDigestLog(data, userId) {
+      return data.keys().hasAll([
+          'ownerId', 'digestType', 'recipients', 'subject',
+          'sentAtIso', 'summaryText', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'digestType', 'recipients', 'subject',
+          'sentAtIso', 'summaryText', 'createdAt'
+        ])
+        && data.ownerId == userId
+        && data.digestType in ['daily', 'weekly', 'monthly']
+        && data.recipients is list && data.recipients.size() >= 1 && data.recipients.size() <= 5
+        && data.recipients[0] is string && data.recipients[0].size() <= 160
+        && data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 200
+        && data.sentAtIso is string && data.sentAtIso.size() >= 1 && data.sentAtIso.size() <= 40
+        && data.summaryText is string && data.summaryText.size() <= 600
+        && data.createdAt is timestamp;
+    }
+
+    match /users/{userId}/goals/{goalId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(goalId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(goalId)
+        && isValidGoal(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(goalId)
+        && isValidGoal(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action: Edit active/future goal details or promote/complete
+          (existing().status != 'done'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'ownerPerson', 'category', 'priority',
+              'status', 'targetDate', 'targetLabel', 'progressScore',
+              'completedDate', 'completionNotes', 'updatedAt'
+            ]))
+          // Action: Edit completion date or notes on archived done goal
+          || (existing().status == 'done'
+            && incoming().status == 'done'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'completionNotes', 'completedDate', 'updatedAt'
+            ]))
+          // Action: Reopen archived goal back to active
+          || (existing().status == 'done'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'completedDate', 'updatedAt'
+            ]))
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(goalId);
+    }
+
+    match /users/{userId}/losses/{lossId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(lossId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(lossId)
+        && isValidLoss(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(lossId)
+        && isValidLoss(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'lossType', 'amountInr', 'whatHappened', 'lessonLearned', 'dateLabel', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(lossId);
+    }
+
+    match /users/{userId}/trades/{tradeId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(tradeId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(tradeId)
+        && isValidTrade(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(tradeId)
+        && isValidTrade(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tradeDate', 'instrument', 'investedInr', 'profitLossInr',
+          'stopLossSet', 'exitedOnProfit', 'movedToSeparateAccount',
+          'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(tradeId);
+    }
+
+    match /users/{userId}/budgetItems/{itemId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(itemId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(itemId)
+        && isValidBudgetItem(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(itemId)
+        && isValidBudgetItem(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'monthKey', 'bucket', 'title', 'amountInr', 'verified', 'dateLabel', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isVerifiedOwner(userId) && isValidId(itemId);
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isVerifiedOwner(userId) && settingId == 'digest';
+      allow create: if isVerifiedOwner(userId)
+        && settingId == 'digest'
+        && isValidDigestSettings(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && settingId == 'digest'
+        && isValidDigestSettings(incoming(), userId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'recipients', 'dailyDays', 'dailyEnabled', 'weeklyEnabled',
+          'weeklyDay', 'monthlyEnabled', 'monthlyDay', 'preferredTime',
+          'appscReadinessScore', 'seededInitialPlan', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/digestLogs/{logId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(logId);
+      allow list: if isVerifiedOwner(userId) && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(logId)
+        && isValidDigestLog(incoming(), userId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
+  }
+}
