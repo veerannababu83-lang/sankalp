@@ -4,6 +4,7 @@ import {
   BarChart3,
   CalendarClock,
   CheckCircle2,
+  Cloud,
   LayoutGrid,
   LogOut,
   Mail,
@@ -42,6 +43,7 @@ import {
   subscribeGoals,
   subscribeLosses,
   subscribeTrades,
+  syncLocalWorkspaceToCloud,
   toggleTradeFlag,
   updateBudgetItem,
   updateDoneGoalNotes,
@@ -143,7 +145,11 @@ function SankalpaApp() {
   const [sendingEmail, setSendingEmail] = useState(false);
   const [sendFeedback, setSendFeedback] = useState<{ ok: boolean; message: string } | null>(null);
 
-  const isCloudMode = Boolean(user?.uid && accessToken);
+  const [cloudReady, setCloudReady] = useState(false);
+  const [syncNoticeDismissed, setSyncNoticeDismissed] = useState(false);
+
+  // Cloud Firestore sync persists across reloads via Firebase Auth; Gmail send token is only needed when sending emails
+  const isCloudMode = Boolean(user?.uid);
 
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -154,71 +160,100 @@ function SankalpaApp() {
       () => {
         setUser(null);
         setAccessToken(null);
+        setCloudReady(false);
       }
     );
     return unsubscribe;
   }, []);
 
   useEffect(() => {
-    if (!user?.uid || !accessToken) return;
+    if (!user?.uid) {
+      setCloudReady(false);
+      return;
+    }
     const uid = user.uid;
+    let cancelled = false;
+    let unsubs: Array<() => void> = [];
+
     const onErr = (err: unknown) => {
-      console.warn('Optional cloud sync warning:', err);
+      console.warn('Cloud sync warning:', err);
+      setSendFeedback({
+        ok: false,
+        message: 'Could not sync with cloud right now. Please check your connection or sign in again.',
+      });
     };
-    const u1 = subscribeGoals(
-      uid,
-      (rows) => {
-        if (rows.length > 0) setGoals(rows);
-      },
-      onErr
-    );
-    const u2 = subscribeLosses(
-      uid,
-      (rows) => {
-        if (rows.length > 0) setLosses(rows);
-      },
-      onErr
-    );
-    const u3 = subscribeTrades(
-      uid,
-      (rows) => {
-        if (rows.length > 0) setTrades(rows);
-      },
-      onErr
-    );
-    const u4 = subscribeBudgetItems(
-      uid,
-      (rows) => {
-        if (rows.length > 0) setBudgetItems(rows);
-      },
-      onErr
-    );
-    const u5 = subscribeDigestSettings(
-      uid,
-      (settings) => {
-        if (settings) {
-          setCloudSettingsExists(true);
-          setDigestSettingsDoc(settings);
-        }
-      },
-      onErr
-    );
-    const u6 = subscribeDigestLogs(
-      uid,
-      (rows) => {
-        if (rows.length > 0) setDigestLogs(rows);
-      },
-      onErr
-    );
+
+    const startSync = async () => {
+      try {
+        const localSnapshot = loadLocalWorkspace();
+        await syncLocalWorkspaceToCloud(uid, localSnapshot);
+      } catch (err) {
+        if (!cancelled) onErr(err);
+      }
+      if (cancelled) return;
+      setCloudReady(true);
+
+      const u1 = subscribeGoals(
+        uid,
+        (rows) => {
+          setGoals(rows);
+          saveLocalGoals(rows);
+        },
+        onErr
+      );
+      const u2 = subscribeLosses(
+        uid,
+        (rows) => {
+          setLosses(rows);
+          saveLocalLosses(rows);
+        },
+        onErr
+      );
+      const u3 = subscribeTrades(
+        uid,
+        (rows) => {
+          setTrades(rows);
+          saveLocalTrades(rows);
+        },
+        onErr
+      );
+      const u4 = subscribeBudgetItems(
+        uid,
+        (rows) => {
+          setBudgetItems(rows);
+          saveLocalBudgetItems(rows);
+        },
+        onErr
+      );
+      const u5 = subscribeDigestSettings(
+        uid,
+        (settings) => {
+          if (settings) {
+            setCloudSettingsExists(true);
+            setDigestSettingsDoc(settings);
+            saveLocalSettings(settings);
+          }
+        },
+        onErr
+      );
+      const u6 = subscribeDigestLogs(
+        uid,
+        (rows) => {
+          setDigestLogs(rows);
+          saveLocalDigestLogs(rows);
+        },
+        onErr
+      );
+      unsubs = [u1, u2, u3, u4, u5, u6];
+    };
+
+    void startSync();
+
     return () => {
-      u1();
-      u2();
-      u3();
-      u4();
-      u5();
-      u6();
+      cancelled = true;
+      for (const u of unsubs) u();
     };
-  }, [user?.uid, accessToken]);
+  }, [user?.uid]);
 
   const navigate = (view: ViewId) => {
     setActiveView(view);
@@ -239,7 +274,9 @@ function SankalpaApp() {
       setAccessToken(result.accessToken);
       setSendFeedback({
         ok: true,
-        message: `Gmail connected as ${result.user.email || 'your account'}. You can send digests now.`,
+        message: result.accessToken
+          ? `Synced & Gmail connected as ${result.user.email || 'your account'}.`
+          : `Cloud sync active as ${result.user.email || 'your account'}.`,
       });
     } catch (err) {
       setSendFeedback({
@@ -247,7 +284,7 @@ function SankalpaApp() {
         message:
           err instanceof Error && err.message.includes('popup')
             ? 'Google pop-up was blocked or closed. Please allow pop-ups and try again.'
-            : 'Could not connect Gmail right now. You can keep using the tracker freely.',
+            : 'Could not sign in with Google right now. Make sure this domain is authorized in Firebase.',
       });
     } finally {
       setIsConnectingGoogle(false);
@@ -259,6 +296,7 @@ function SankalpaApp() {
     setUser(null);
     setAccessToken(null);
     setCloudSettingsExists(false);
+    setCloudReady(false);
     const restored = loadLocalWorkspace();
     setGoals(restored.goals);
     setLosses(restored.losses);
@@ -279,20 +317,17 @@ function SankalpaApp() {
     targetLabel: string;
     progressScore: number;
   }) => {
-    if (isCloudMode && user?.uid) {
-      if (editingGoal) {
-        await updateGoalDetails(user.uid, editingGoal.id, data);
-      } else {
-        await createGoal(user.uid, { ...data, completedDate: '', completionNotes: '' });
-      }
-    }
     if (editingGoal) {
       const next = goals.map((g) => (g.id === editingGoal.id ? { ...g, ...data } : g));
       setGoals(next);
       saveLocalGoals(next);
+      if (isCloudMode && user?.uid) {
+        await updateGoalDetails(user.uid, editingGoal.id, data);
+      }
     } else {
+      const newId = makeLocalId('goal');
       const created: Goal = {
-        id: makeLocalId('goal'),
+        id: newId,
         ownerId: user?.uid || LOCAL_OWNER_ID,
         ...data,
         completedDate: '',
@@ -301,6 +336,9 @@ function SankalpaApp() {
       const next = [created, ...goals];
       setGoals(next);
       saveLocalGoals(next);
+      if (isCloudMode && user?.uid) {
+        await createGoal(user.uid, { ...data, completedDate: '', completionNotes: '' }, newId);
+      }
     }
   };
 
@@ -382,30 +420,32 @@ function SankalpaApp() {
   };
 
   const handleAddLoss = async (entry: Omit<LossEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
+    const newId = makeLocalId('loss');
     const created: LossEntry = {
       ...entry,
-      id: makeLocalId('loss'),
+      id: newId,
       ownerId: user?.uid || LOCAL_OWNER_ID,
     };
     const next = [created, ...losses];
     setLosses(next);
     saveLocalLosses(next);
     if (isCloudMode && user?.uid) {
-      await createLossEntry(user.uid, entry);
+      await createLossEntry(user.uid, entry, newId);
     }
   };
 
   const handleAddTrade = async (t: Omit<TradeEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>) => {
+    const newId = makeLocalId('trade');
     const created: TradeEntry = {
       ...t,
-      id: makeLocalId('trade'),
+      id: newId,
       ownerId: user?.uid || LOCAL_OWNER_ID,
     };
     const next = [created, ...trades].sort((a, b) => b.tradeDate.localeCompare(a.tradeDate));
     setTrades(next);
     saveLocalTrades(next);
     if (isCloudMode && user?.uid) {
-      await createTradeEntry(user.uid, t);
+      await createTradeEntry(user.uid, t, newId);
     }
   };
 
@@ -425,16 +465,17 @@ function SankalpaApp() {
   const handleAddBudgetItem = async (
     b: Omit<BudgetItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
   ) => {
+    const newId = makeLocalId('budget');
     const created: BudgetItem = {
       ...b,
-      id: makeLocalId('budget'),
+      id: newId,
       ownerId: user?.uid || LOCAL_OWNER_ID,
     };
     const next = [...budgetItems, created];
     setBudgetItems(next);
     saveLocalBudgetItems(next);
     if (isCloudMode && user?.uid) {
-      await createBudgetItem(user.uid, b);
+      await createBudgetItem(user.uid, b, newId);
     }
   };
 
@@ -494,8 +535,9 @@ function SankalpaApp() {
         return;
       }
 
+      const logId = makeLocalId('digest');
       const logEntry: DigestLog = {
-        id: makeLocalId('digest'),
+        id: logId,
         ownerId: user?.uid || LOCAL_OWNER_ID,
         digestType: pendingEmail.type,
         recipients: pendingEmail.recipients,
@@ -508,13 +550,17 @@ function SankalpaApp() {
       saveLocalDigestLogs(nextLogs);
 
       if (isCloudMode && user?.uid) {
-        await recordDigestLog(user.uid, {
-          digestType: pendingEmail.type,
-          recipients: pendingEmail.recipients,
-          subject: pendingEmail.subject,
-          sentAtIso: logEntry.sentAtIso,
-          summaryText: pendingEmail.summaryText,
-        });
+        await recordDigestLog(
+          user.uid,
+          {
+            digestType: pendingEmail.type,
+            recipients: pendingEmail.recipients,
+            subject: pendingEmail.subject,
+            sentAtIso: logEntry.sentAtIso,
+            summaryText: pendingEmail.summaryText,
+          },
+          logId
+        );
       }
 
       setSendFeedback({
@@ -574,8 +620,9 @@ function SankalpaApp() {
         <div className="p-4 border-t border-[#DCE6E3]">
           {isCloudMode ? (
             <>
-              <div className="text-xs font-semibold text-[#16202A] truncate">
-                {user?.displayName || 'Gmail connected'}
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F5E56]">
+                <Cloud className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{cloudReady ? 'Synced across devices' : 'Syncing…'}</span>
               </div>
               <div className="text-[11px] font-mono text-[#6B7A8A] truncate mt-0.5">
                 {user?.email || ''}
@@ -586,14 +633,14 @@ function SankalpaApp() {
                 className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#4B5B6B] hover:text-[#16202A] hover:bg-[#EFF3F5] border border-[#E1E6EB] rounded-lg transition-colors"
               >
                 <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                Disconnect Gmail
+                Sign out
               </button>
             </>
           ) : (
             <>
-              <div className="text-xs font-semibold text-[#16202A]">Saved on this device</div>
+              <div className="text-xs font-semibold text-[#16202A]">This device only</div>
               <div className="text-[11px] text-[#6B7A8A] mt-0.5">
-                Optional · only to send Gmail
+                Sign in once to sync phone &amp; PC
               </div>
               <button
                 type="button"
@@ -601,8 +648,8 @@ function SankalpaApp() {
                 disabled={isConnectingGoogle}
                 className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] hover:bg-[#DCEBE8] border border-[#C6E0DB] rounded-lg transition-colors disabled:opacity-60"
               >
-                <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                {isConnectingGoogle ? 'Connecting…' : 'Connect Gmail'}
+                <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                {isConnectingGoogle ? 'Connecting…' : 'Sync with Google'}
               </button>
             </>
           )}
@@ -656,7 +703,7 @@ function SankalpaApp() {
                   className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-[#4B5B6B] border border-[#E1E6EB] rounded-lg"
                 >
                   <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
-                  Disconnect Gmail
+                  Sign out
                 </button>
               ) : (
                 <button
@@ -665,8 +712,8 @@ function SankalpaApp() {
                   disabled={isConnectingGoogle}
                   className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] border border-[#C6E0DB] rounded-lg"
                 >
-                  <Mail className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isConnectingGoogle ? 'Connecting…' : 'Connect Gmail'}
+                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isConnectingGoogle ? 'Connecting…' : 'Sync with Google'}
                 </button>
               )}
             </div>
@@ -708,6 +755,33 @@ function SankalpaApp() {
         </header>
 
         <main className="flex-1 px-4 sm:px-6 py-4 max-w-[1360px] w-full mx-auto">
+          {!isCloudMode && !syncNoticeDismissed && (
+            <div className="mb-3 px-3.5 py-2 rounded-xl bg-white/85 backdrop-blur-sm border border-[#FCD34D] flex flex-wrap items-center justify-between gap-2 text-xs text-[#78350F]">
+              <span>
+                Currently saved on <strong>this device only</strong>. Sign in once with Google on your phone and computer so all tasks and money logs sync automatically.
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleConnectGoogle}
+                  disabled={isConnectingGoogle}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F5E56] hover:bg-[#0A4640] text-white font-semibold transition-colors disabled:opacity-60"
+                >
+                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                  {isConnectingGoogle ? 'Connecting…' : 'Sync with Google'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSyncNoticeDismissed(true)}
+                  aria-label="Dismiss sync notice"
+                  className="p-1 rounded hover:bg-black/5 text-[#78350F]"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {activeView === 'overview' && (
             <OverviewView
               goals={goals}

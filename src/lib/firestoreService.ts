@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   limit,
   onSnapshot,
   query,
@@ -276,11 +277,259 @@ export async function loadInitialPlanForUser(uid: string): Promise<boolean> {
   }
 }
 
+export interface LocalWorkspaceSnapshot {
+  goals: Goal[];
+  losses: LossEntry[];
+  trades: TradeEntry[];
+  budgetItems: BudgetItem[];
+  settings: DigestSettings;
+  digestLogs: DigestLog[];
+}
+
+function sanitizeIdForFirestore(rawId: string, fallbackPrefix: string): string {
+  const cleaned = String(rawId || '')
+    .replace(/[^a-zA-Z0-9_-]/g, '-')
+    .slice(0, 120);
+  return cleaned.length > 0 ? cleaned : makeSafeId(fallbackPrefix);
+}
+
+export async function syncLocalWorkspaceToCloud(
+  uid: string,
+  local: LocalWorkspaceSnapshot
+): Promise<{ seeded: boolean; mergedCount: number }> {
+  const settingsRef = doc(db, 'users', uid, 'settings', 'digest');
+  try {
+    const existingSettings = await getDoc(settingsRef);
+    const alreadySeeded =
+      existingSettings.exists() && Boolean((existingSettings.data() as DigestSettings).seededInitialPlan);
+
+    const initialGoalIds = new Set(INITIAL_GOALS.map((g) => g.id));
+    const initialLossIds = new Set(INITIAL_LOSSES.map((l) => l.id));
+    const initialBudgetIds = new Set(INITIAL_BUDGET_ITEMS.map((b) => b.id));
+
+    const batch = writeBatch(db);
+    let mergedCount = 0;
+
+    if (!alreadySeeded) {
+      // First-time cloud sync: upload the user's entire current local workspace (including any edits & additions)
+      for (const g of local.goals) {
+        const id = sanitizeIdForFirestore(g.id, 'goal');
+        batch.set(doc(db, 'users', uid, 'goals', id), {
+          ownerId: uid,
+          title: clampString(g.title, FIELD_LIMITS.title),
+          description: clampString(g.description, FIELD_LIMITS.description),
+          ownerPerson: g.ownerPerson,
+          category: g.category,
+          priority: g.priority,
+          status: g.status,
+          targetDate: clampString(g.targetDate, 40),
+          targetLabel: clampString(g.targetLabel, FIELD_LIMITS.targetLabel),
+          progressScore: safeNumber(g.progressScore, 0, 100),
+          completedDate: clampString(g.completedDate, 40),
+          completionNotes: clampString(g.completionNotes, FIELD_LIMITS.completionNotes),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+
+      for (const l of local.losses) {
+        const id = sanitizeIdForFirestore(l.id, 'loss');
+        batch.set(doc(db, 'users', uid, 'losses', id), {
+          ownerId: uid,
+          title: clampString(l.title, FIELD_LIMITS.shortTitle),
+          lossType: l.lossType,
+          amountInr: safeNumber(l.amountInr, 0, 1000000000),
+          whatHappened: clampString(l.whatHappened, FIELD_LIMITS.whatHappened),
+          lessonLearned: clampString(l.lessonLearned, FIELD_LIMITS.lessonLearned),
+          dateLabel: clampString(l.dateLabel, FIELD_LIMITS.dateLabel),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+
+      for (const t of local.trades) {
+        const id = sanitizeIdForFirestore(t.id, 'trade');
+        batch.set(doc(db, 'users', uid, 'trades', id), {
+          ownerId: uid,
+          tradeDate: clampString(t.tradeDate, 10),
+          instrument: clampString(t.instrument, FIELD_LIMITS.instrument),
+          investedInr: safeNumber(t.investedInr, 0, 1000000000),
+          profitLossInr: safeNumber(t.profitLossInr, -1000000000, 1000000000),
+          stopLossSet: Boolean(t.stopLossSet),
+          exitedOnProfit: Boolean(t.exitedOnProfit),
+          movedToSeparateAccount: Boolean(t.movedToSeparateAccount),
+          notes: clampString(t.notes, FIELD_LIMITS.notes),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+
+      for (const b of local.budgetItems) {
+        const id = sanitizeIdForFirestore(b.id, 'budget');
+        batch.set(doc(db, 'users', uid, 'budgetItems', id), {
+          ownerId: uid,
+          monthKey: clampString(b.monthKey, 7),
+          bucket: b.bucket,
+          title: clampString(b.title, FIELD_LIMITS.shortTitle),
+          amountInr: safeNumber(b.amountInr, 0, 1000000000),
+          verified: Boolean(b.verified),
+          dateLabel: clampString(b.dateLabel, FIELD_LIMITS.dateLabel),
+          notes: clampString(b.notes, FIELD_LIMITS.notes),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+
+      for (const log of local.digestLogs) {
+        const id = sanitizeIdForFirestore(log.id, 'digest');
+        batch.set(doc(db, 'users', uid, 'digestLogs', id), {
+          ownerId: uid,
+          digestType: log.digestType,
+          recipients: log.recipients.slice(0, 5),
+          subject: clampString(log.subject, FIELD_LIMITS.subject),
+          sentAtIso: clampString(log.sentAtIso, 40),
+          summaryText: clampString(log.summaryText, FIELD_LIMITS.summaryText),
+          createdAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+
+      const cleanRecipients = local.settings.recipients
+        .map((r) => clampString(r, 160))
+        .filter(Boolean)
+        .slice(0, 5);
+      batch.set(settingsRef, {
+        ownerId: uid,
+        recipients: cleanRecipients.length > 0 ? cleanRecipients : ['veerannababu83@gmail.com'],
+        dailyDays: local.settings.dailyDays.slice(0, 7),
+        dailyEnabled: Boolean(local.settings.dailyEnabled),
+        weeklyEnabled: Boolean(local.settings.weeklyEnabled),
+        weeklyDay: clampString(local.settings.weeklyDay, 20) || 'Sunday',
+        monthlyEnabled: Boolean(local.settings.monthlyEnabled),
+        monthlyDay: safeNumber(local.settings.monthlyDay, 1, 28),
+        preferredTime: clampString(local.settings.preferredTime, 10) || '07:30',
+        appscReadinessScore: safeNumber(local.settings.appscReadinessScore, 0, 100),
+        seededInitialPlan: true,
+        updatedAt: serverTimestamp(),
+      });
+
+      await batch.commit();
+      return { seeded: true, mergedCount };
+    }
+
+    // Cloud already initialized: safely merge any custom items created locally on this device
+    // (e.g., 3 tasks or money logs added on the phone before signing in) without overwriting deletions of seeded items.
+    const [cloudGoalsSnap, cloudLossesSnap, cloudTradesSnap, cloudBudgetsSnap] = await Promise.all([
+      getDocs(query(collection(db, `users/${uid}/goals`), where('ownerId', '==', uid), limit(250))),
+      getDocs(query(collection(db, `users/${uid}/losses`), where('ownerId', '==', uid), limit(150))),
+      getDocs(query(collection(db, `users/${uid}/trades`), where('ownerId', '==', uid), limit(200))),
+      getDocs(query(collection(db, `users/${uid}/budgetItems`), where('ownerId', '==', uid), limit(200))),
+    ]);
+
+    const existingGoalIds = new Set(cloudGoalsSnap.docs.map((d) => d.id));
+    const existingLossIds = new Set(cloudLossesSnap.docs.map((d) => d.id));
+    const existingTradeIds = new Set(cloudTradesSnap.docs.map((d) => d.id));
+    const existingBudgetIds = new Set(cloudBudgetsSnap.docs.map((d) => d.id));
+
+    for (const g of local.goals) {
+      if (!initialGoalIds.has(g.id) && !existingGoalIds.has(g.id)) {
+        const id = sanitizeIdForFirestore(g.id, 'goal');
+        batch.set(doc(db, 'users', uid, 'goals', id), {
+          ownerId: uid,
+          title: clampString(g.title, FIELD_LIMITS.title),
+          description: clampString(g.description, FIELD_LIMITS.description),
+          ownerPerson: g.ownerPerson,
+          category: g.category,
+          priority: g.priority,
+          status: g.status,
+          targetDate: clampString(g.targetDate, 40),
+          targetLabel: clampString(g.targetLabel, FIELD_LIMITS.targetLabel),
+          progressScore: safeNumber(g.progressScore, 0, 100),
+          completedDate: clampString(g.completedDate, 40),
+          completionNotes: clampString(g.completionNotes, FIELD_LIMITS.completionNotes),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+    }
+
+    for (const l of local.losses) {
+      if (!initialLossIds.has(l.id) && !existingLossIds.has(l.id)) {
+        const id = sanitizeIdForFirestore(l.id, 'loss');
+        batch.set(doc(db, 'users', uid, 'losses', id), {
+          ownerId: uid,
+          title: clampString(l.title, FIELD_LIMITS.shortTitle),
+          lossType: l.lossType,
+          amountInr: safeNumber(l.amountInr, 0, 1000000000),
+          whatHappened: clampString(l.whatHappened, FIELD_LIMITS.whatHappened),
+          lessonLearned: clampString(l.lessonLearned, FIELD_LIMITS.lessonLearned),
+          dateLabel: clampString(l.dateLabel, FIELD_LIMITS.dateLabel),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+    }
+
+    for (const t of local.trades) {
+      if (!existingTradeIds.has(t.id)) {
+        const id = sanitizeIdForFirestore(t.id, 'trade');
+        batch.set(doc(db, 'users', uid, 'trades', id), {
+          ownerId: uid,
+          tradeDate: clampString(t.tradeDate, 10),
+          instrument: clampString(t.instrument, FIELD_LIMITS.instrument),
+          investedInr: safeNumber(t.investedInr, 0, 1000000000),
+          profitLossInr: safeNumber(t.profitLossInr, -1000000000, 1000000000),
+          stopLossSet: Boolean(t.stopLossSet),
+          exitedOnProfit: Boolean(t.exitedOnProfit),
+          movedToSeparateAccount: Boolean(t.movedToSeparateAccount),
+          notes: clampString(t.notes, FIELD_LIMITS.notes),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+    }
+
+    for (const b of local.budgetItems) {
+      if (!initialBudgetIds.has(b.id) && !existingBudgetIds.has(b.id)) {
+        const id = sanitizeIdForFirestore(b.id, 'budget');
+        batch.set(doc(db, 'users', uid, 'budgetItems', id), {
+          ownerId: uid,
+          monthKey: clampString(b.monthKey, 7),
+          bucket: b.bucket,
+          title: clampString(b.title, FIELD_LIMITS.shortTitle),
+          amountInr: safeNumber(b.amountInr, 0, 1000000000),
+          verified: Boolean(b.verified),
+          dateLabel: clampString(b.dateLabel, FIELD_LIMITS.dateLabel),
+          notes: clampString(b.notes, FIELD_LIMITS.notes),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+        mergedCount += 1;
+      }
+    }
+
+    if (mergedCount > 0) {
+      await batch.commit();
+    }
+    return { seeded: false, mergedCount };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, `users/${uid}`);
+  }
+}
+
 export async function createGoal(
   uid: string,
-  input: Omit<Goal, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  input: Omit<Goal, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  customId?: string
 ): Promise<string> {
-  const id = makeSafeId('goal');
+  const id = customId ? sanitizeIdForFirestore(customId, 'goal') : makeSafeId('goal');
   const path = `users/${uid}/goals/${id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'goals', id), {
@@ -406,9 +655,10 @@ export async function deleteGoal(uid: string, goalId: string): Promise<void> {
 
 export async function createLossEntry(
   uid: string,
-  input: Omit<LossEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  input: Omit<LossEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  customId?: string
 ): Promise<void> {
-  const id = makeSafeId('loss');
+  const id = customId ? sanitizeIdForFirestore(customId, 'loss') : makeSafeId('loss');
   const path = `users/${uid}/losses/${id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'losses', id), {
@@ -438,9 +688,10 @@ export async function deleteLossEntry(uid: string, lossId: string): Promise<void
 
 export async function createTradeEntry(
   uid: string,
-  input: Omit<TradeEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  input: Omit<TradeEntry, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  customId?: string
 ): Promise<void> {
-  const id = makeSafeId('trade');
+  const id = customId ? sanitizeIdForFirestore(customId, 'trade') : makeSafeId('trade');
   const path = `users/${uid}/trades/${id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'trades', id), {
@@ -489,9 +740,10 @@ export async function deleteTradeEntry(uid: string, tradeId: string): Promise<vo
 
 export async function createBudgetItem(
   uid: string,
-  input: Omit<BudgetItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>
+  input: Omit<BudgetItem, 'id' | 'ownerId' | 'createdAt' | 'updatedAt'>,
+  customId?: string
 ): Promise<void> {
-  const id = makeSafeId('budget');
+  const id = customId ? sanitizeIdForFirestore(customId, 'budget') : makeSafeId('budget');
   const path = `users/${uid}/budgetItems/${id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'budgetItems', id), {
@@ -577,9 +829,10 @@ export async function saveDigestSettings(
 
 export async function recordDigestLog(
   uid: string,
-  input: Omit<DigestLog, 'id' | 'ownerId' | 'createdAt'>
+  input: Omit<DigestLog, 'id' | 'ownerId' | 'createdAt'>,
+  customId?: string
 ): Promise<void> {
-  const id = makeSafeId('digest');
+  const id = customId ? sanitizeIdForFirestore(customId, 'digest') : makeSafeId('digest');
   const path = `users/${uid}/digestLogs/${id}`;
   try {
     await setDoc(doc(db, 'users', uid, 'digestLogs', id), {
