@@ -200,7 +200,8 @@ test('syncKey helpers generate, normalize, validate, and deterministically hash 
   assert.equal(secret.replace(/-/g, '').length, 24);
   assert.match(secret, /^[a-z2-9-]+$/);
 
-  assert.equal(isValidSyncSecretInput('short'), false);
+  assert.equal(isValidSyncSecretInput('1234'), false);
+  assert.equal(isValidSyncSecretInput('ab12#'), true);
   assert.equal(normalizeSyncSecret('  https://sankalp9090.vercel.app/?sync=abcd12-efgh34-jklm56  '), 'abcd12-efgh34-jklm56');
   assert.equal(normalizeSyncSecret('  my-secret-passcode-123  '), 'my-secret-passcode-123');
 

@@ -37,7 +37,7 @@ export function normalizeSyncSecret(rawInput: string): string {
 
 export function isValidSyncSecretInput(rawSecret: string): boolean {
   const clean = normalizeSyncSecret(rawSecret);
-  return clean.length >= 10 && clean.length <= 128;
+  return clean.length >= 5 && clean.length <= 128;
 }
 
 export async function deriveWorkspaceId(rawSecret: string): Promise<string> {
