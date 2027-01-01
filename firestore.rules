@@ -300,5 +300,189 @@ service cloud.firestore {
       allow update: if false;
       allow delete: if false;
     }
+
+    // =========================================================================
+    // Private Sync Link Shared Workspaces (256-bit SHA-256 hashed workspace ID)
+    // =========================================================================
+    // Zero-enumeration: `list` on /workspaces is strictly denied.
+    // Every device authenticates silently (Anonymous Auth) or via Google Auth.
+    function isValidWorkspaceId(id) {
+      return id is string && id.size() == 64 && id.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidWorkspaceMeta(data, workspaceId) {
+      return data.keys().hasAll(['workspaceId', 'label', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['workspaceId', 'label', 'createdAt', 'updatedAt'])
+        && data.workspaceId == workspaceId
+        && data.label is string && data.label.size() >= 1 && data.label.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /workspaces/{workspaceId} {
+      allow list: if false;
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId);
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidWorkspaceMeta(incoming(), workspaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidWorkspaceMeta(incoming(), workspaceId)
+        && incoming().workspaceId == existing().workspaceId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['label', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /workspaces/{workspaceId}/goals/{goalId} {
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(goalId);
+      allow list: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && resource.data.ownerId == workspaceId;
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(goalId)
+        && isValidGoal(incoming(), workspaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(goalId)
+        && isValidGoal(incoming(), workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (existing().status != 'done'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'description', 'ownerPerson', 'category', 'priority',
+              'status', 'targetDate', 'targetLabel', 'progressScore',
+              'completedDate', 'completionNotes', 'updatedAt'
+            ]))
+          || (existing().status == 'done'
+            && incoming().status == 'done'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'completionNotes', 'completedDate', 'updatedAt'
+            ]))
+          || (existing().status == 'done'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'completedDate', 'updatedAt'
+            ]))
+        );
+      allow delete: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(goalId);
+    }
+
+    match /workspaces/{workspaceId}/losses/{lossId} {
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(lossId);
+      allow list: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && resource.data.ownerId == workspaceId;
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(lossId)
+        && isValidLoss(incoming(), workspaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(lossId)
+        && isValidLoss(incoming(), workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'lossType', 'amountInr', 'whatHappened', 'lessonLearned', 'dateLabel', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(lossId);
+    }
+
+    match /workspaces/{workspaceId}/trades/{tradeId} {
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(tradeId);
+      allow list: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && resource.data.ownerId == workspaceId;
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(tradeId)
+        && isValidTrade(incoming(), workspaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(tradeId)
+        && isValidTrade(incoming(), workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'tradeDate', 'instrument', 'investedInr', 'profitLossInr',
+          'stopLossSet', 'exitedOnProfit', 'movedToSeparateAccount',
+          'notes', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(tradeId);
+    }
+
+    match /workspaces/{workspaceId}/budgetItems/{itemId} {
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(itemId);
+      allow list: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && resource.data.ownerId == workspaceId;
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(itemId)
+        && isValidBudgetItem(incoming(), workspaceId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(itemId)
+        && isValidBudgetItem(incoming(), workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'monthKey', 'bucket', 'title', 'amountInr', 'verified', 'dateLabel', 'notes', 'updatedAt'
+        ]);
+      allow delete: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(itemId);
+    }
+
+    match /workspaces/{workspaceId}/settings/{settingId} {
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId) && settingId == 'digest';
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && settingId == 'digest'
+        && isValidDigestSettings(incoming(), workspaceId)
+        && incoming().updatedAt == request.time;
+      allow update: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && settingId == 'digest'
+        && isValidDigestSettings(incoming(), workspaceId)
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'recipients', 'dailyDays', 'dailyEnabled', 'weeklyEnabled',
+          'weeklyDay', 'monthlyEnabled', 'monthlyDay', 'preferredTime',
+          'appscReadinessScore', 'seededInitialPlan', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /workspaces/{workspaceId}/digestLogs/{logId} {
+      allow get: if isSignedIn() && isValidWorkspaceId(workspaceId) && isValidId(logId);
+      allow list: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && resource.data.ownerId == workspaceId;
+      allow create: if isSignedIn()
+        && isValidWorkspaceId(workspaceId)
+        && isValidId(logId)
+        && isValidDigestLog(incoming(), workspaceId)
+        && incoming().createdAt == request.time;
+      allow update: if false;
+      allow delete: if false;
+    }
   }
 }

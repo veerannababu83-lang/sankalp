@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   onAuthStateChanged,
+  signInAnonymously,
   signInWithPopup,
   User,
 } from 'firebase/auth';
@@ -118,6 +119,14 @@ export function getAccessToken(): string | null {
 
 export function clearCachedToken(): void {
   cachedAccessToken = null;
+}
+
+export async function ensureSilentAuth(): Promise<User> {
+  if (auth.currentUser) {
+    return auth.currentUser;
+  }
+  const cred = await signInAnonymously(auth);
+  return cred.user;
 }
 
 export async function logout(): Promise<void> {

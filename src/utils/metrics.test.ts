@@ -186,4 +186,32 @@ test('getGoalSection classifies active goals into Health, Work, and Take Care', 
   assert.equal(counts.health + counts.work + counts.takecare, activeGoals.length);
 });
 
+test('syncKey helpers generate, normalize, validate, and deterministically hash workspace IDs', async () => {
+  const {
+    buildSyncUrl,
+    deriveWorkspaceId,
+    generateSyncSecret,
+    isValidSyncSecretInput,
+    normalizeSyncSecret,
+  } = await import('./syncKey');
 
+  const secret = generateSyncSecret(24);
+  assert.ok(isValidSyncSecretInput(secret));
+  assert.equal(secret.replace(/-/g, '').length, 24);
+  assert.match(secret, /^[a-z2-9-]+$/);
+
+  assert.equal(isValidSyncSecretInput('short'), false);
+  assert.equal(normalizeSyncSecret('  https://sankalp9090.vercel.app/?sync=abcd12-efgh34-jklm56  '), 'abcd12-efgh34-jklm56');
+  assert.equal(normalizeSyncSecret('  my-secret-passcode-123  '), 'my-secret-passcode-123');
+
+  const wid1 = await deriveWorkspaceId('AbCd12-EfGh34-JkLm56');
+  const wid2 = await deriveWorkspaceId('https://sankalp9090.vercel.app/?sync=abcd12-efgh34-jklm56');
+  const wid3 = await deriveWorkspaceId('different-secret-9999');
+
+  assert.match(wid1, /^[a-f0-9]{64}$/);
+  assert.equal(wid1, wid2);
+  assert.notEqual(wid1, wid3);
+
+  const url = buildSyncUrl('https://sankalp9090.vercel.app/', 'abcd12-efgh34');
+  assert.equal(url, 'https://sankalp9090.vercel.app/?sync=abcd12-efgh34');
+});

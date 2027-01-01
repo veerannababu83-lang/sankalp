@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   Cloud,
   LayoutGrid,
+  Link2,
   LogOut,
   Mail,
   Menu,
@@ -23,7 +24,8 @@ import { CompleteGoalModal, ConfirmDialog, GoalFormModal } from './components/Go
 import { LossesView } from './components/LossesView';
 import { MonthlyDashboardView } from './components/MonthlyDashboardView';
 import { OverviewView } from './components/OverviewView';
-import { googleSignIn, initAuth, logout } from './lib/firebase';
+import { SyncLinkModal } from './components/SyncLinkModal';
+import { ensureSilentAuth, googleSignIn, initAuth, logout } from './lib/firebase';
 import {
   createBudgetItem,
   createGoal,
@@ -44,6 +46,7 @@ import {
   subscribeLosses,
   subscribeTrades,
   syncLocalWorkspaceToCloud,
+  SyncScope,
   toggleTradeFlag,
   updateBudgetItem,
   updateDoneGoalNotes,
@@ -73,6 +76,14 @@ import {
   ViewId,
 } from './types';
 import { getTodayIso } from './utils/metrics';
+import {
+  clearSavedSyncSecret,
+  deriveWorkspaceId,
+  loadSavedSyncSecret,
+  normalizeSyncSecret,
+  readSyncSecretFromUrl,
+  saveSyncSecret,
+} from './utils/syncKey';
 
 const VALID_VIEWS: ViewId[] = ['overview', 'dueby', 'done', 'losses', 'finance', 'monthly', 'digests'];
 
@@ -80,6 +91,16 @@ function getInitialViewFromUrl(): ViewId {
   if (typeof window === 'undefined') return 'overview';
   const param = new URLSearchParams(window.location.search).get('view') as ViewId | null;
   return param && VALID_VIEWS.includes(param) ? param : 'overview';
+}
+
+function getInitialSyncSecret(): string | null {
+  if (typeof window === 'undefined') return null;
+  const fromUrl = readSyncSecretFromUrl();
+  if (fromUrl) {
+    saveSyncSecret(fromUrl);
+    return fromUrl;
+  }
+  return loadSavedSyncSecret();
 }
 
 function makeLocalId(prefix: string): string {
@@ -148,8 +169,38 @@ function SankalpaApp() {
   const [cloudReady, setCloudReady] = useState(false);
   const [syncNoticeDismissed, setSyncNoticeDismissed] = useState(false);
 
-  // Cloud Firestore sync persists across reloads via Firebase Auth; Gmail send token is only needed when sending emails
-  const isCloudMode = Boolean(user?.uid);
+  // Private Sync Link state (zero Google login needed for cross-device sync)
+  const [syncSecret, setSyncSecret] = useState<string | null>(getInitialSyncSecret);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<'idle' | 'connecting' | 'connected' | 'error'>('idle');
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [syncBannerMessage, setSyncBannerMessage] = useState<string | null>(null);
+
+  // Prefer Private Sync Link workspace over Google user UID so connecting Gmail never swaps boards
+  const googleUser = user && !user.isAnonymous ? user : null;
+  const activeScope: SyncScope | null = useMemo(() => {
+    if (workspaceId) return { root: 'workspaces', id: workspaceId };
+    if (googleUser?.uid) return { root: 'users', id: googleUser.uid };
+    return null;
+  }, [workspaceId, googleUser?.uid]);
+
+  const isCloudMode = Boolean(activeScope);
+  const activeOwnerId = activeScope?.id || LOCAL_OWNER_ID;
+
+  // Clean ?sync= from the URL bar once saved into localStorage (keeps ?view= intact)
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('sync')) {
+      const fromUrl = readSyncSecretFromUrl();
+      url.searchParams.delete('sync');
+      window.history.replaceState({}, '', url.toString());
+      if (fromUrl) {
+        setSyncBannerMessage('Private Sync Link connected — your changes now sync across devices.');
+      }
+    }
+  }, []);
 
   useEffect(() => {
     const unsubscribe = initAuth(
@@ -160,41 +211,98 @@ function SankalpaApp() {
       () => {
         setUser(null);
         setAccessToken(null);
-        setCloudReady(false);
+        if (!syncSecret) {
+          setCloudReady(false);
+        }
       }
     );
     return unsubscribe;
-  }, []);
+  }, [syncSecret]);
 
+  // Connect Private Sync Link (derives SHA-256 workspaceId & authenticates silently with Anonymous Auth)
   useEffect(() => {
-    if (!user?.uid) {
+    if (!syncSecret) {
+      setWorkspaceId(null);
+      setSyncStatus('idle');
+      setSyncError(null);
+      return;
+    }
+
+    let cancelled = false;
+    setSyncStatus('connecting');
+    setSyncError(null);
+
+    const connectWorkspace = async () => {
+      try {
+        const wid = await deriveWorkspaceId(syncSecret);
+        await ensureSilentAuth();
+        if (cancelled) return;
+        setWorkspaceId(wid);
+      } catch (err) {
+        if (cancelled) return;
+        const msg = err instanceof Error ? err.message : String(err);
+        const lower = msg.toLowerCase();
+        const isAnonDisabled =
+          lower.includes('operation-not-allowed') ||
+          lower.includes('anonymous') ||
+          lower.includes('admin-restricted-operation');
+        setWorkspaceId(null);
+        setSyncStatus('error');
+        setSyncError(
+          isAnonDisabled
+            ? 'One quick step needed: turn ON "Anonymous" sign-in once in Firebase Console so Private Sync Links can work without Google login.'
+            : 'Could not start live sync right now. Please check your internet connection and try again.'
+        );
+        if (isAnonDisabled) {
+          setSyncModalOpen(true);
+        }
+      }
+    };
+
+    void connectWorkspace();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [syncSecret]);
+
+  // Subscribe to Firestore whenever activeScope (Private Sync Link or Google user) is ready
+  useEffect(() => {
+    if (!activeScope) {
       setCloudReady(false);
       return;
     }
-    const uid = user.uid;
     let cancelled = false;
     let unsubs: Array<() => void> = [];
 
     const onErr = (err: unknown) => {
       console.warn('Cloud sync warning:', err);
+      if (activeScope.root === 'workspaces') {
+        setSyncStatus('error');
+        setSyncError('Could not sync with cloud right now. Please check your connection.');
+      }
       setSendFeedback({
         ok: false,
-        message: 'Could not sync with cloud right now. Please check your connection or sign in again.',
+        message: 'Could not sync with cloud right now. Please check your connection and try again.',
       });
     };
 
     const startSync = async () => {
       try {
         const localSnapshot = loadLocalWorkspace();
-        await syncLocalWorkspaceToCloud(uid, localSnapshot);
+        await syncLocalWorkspaceToCloud(activeScope, localSnapshot);
       } catch (err) {
         if (!cancelled) onErr(err);
       }
       if (cancelled) return;
       setCloudReady(true);
+      if (activeScope.root === 'workspaces') {
+        setSyncStatus('connected');
+        setSyncError(null);
+      }
 
       const u1 = subscribeGoals(
-        uid,
+        activeScope,
         (rows) => {
           setGoals(rows);
           saveLocalGoals(rows);
@@ -202,7 +310,7 @@ function SankalpaApp() {
         onErr
       );
       const u2 = subscribeLosses(
-        uid,
+        activeScope,
         (rows) => {
           setLosses(rows);
           saveLocalLosses(rows);
@@ -210,7 +318,7 @@ function SankalpaApp() {
         onErr
       );
       const u3 = subscribeTrades(
-        uid,
+        activeScope,
         (rows) => {
           setTrades(rows);
           saveLocalTrades(rows);
@@ -218,7 +326,7 @@ function SankalpaApp() {
         onErr
       );
       const u4 = subscribeBudgetItems(
-        uid,
+        activeScope,
         (rows) => {
           setBudgetItems(rows);
           saveLocalBudgetItems(rows);
@@ -226,7 +334,7 @@ function SankalpaApp() {
         onErr
       );
       const u5 = subscribeDigestSettings(
-        uid,
+        activeScope,
         (settings) => {
           if (settings) {
             setCloudSettingsExists(true);
@@ -237,7 +345,7 @@ function SankalpaApp() {
         onErr
       );
       const u6 = subscribeDigestLogs(
-        uid,
+        activeScope,
         (rows) => {
           setDigestLogs(rows);
           saveLocalDigestLogs(rows);
@@ -253,7 +361,7 @@ function SankalpaApp() {
       cancelled = true;
       for (const u of unsubs) u();
     };
-  }, [user?.uid]);
+  }, [activeScope?.root, activeScope?.id]);
 
   const navigate = (view: ViewId) => {
     setActiveView(view);
@@ -295,8 +403,46 @@ function SankalpaApp() {
     await logout();
     setUser(null);
     setAccessToken(null);
+    if (syncSecret) {
+      // Keep Private Sync Link active seamlessly using silent auth
+      try {
+        await ensureSilentAuth();
+      } catch {
+        setSyncStatus('error');
+      }
+      return;
+    }
     setCloudSettingsExists(false);
     setCloudReady(false);
+    const restored = loadLocalWorkspace();
+    setGoals(restored.goals);
+    setLosses(restored.losses);
+    setTrades(restored.trades);
+    setBudgetItems(restored.budgetItems);
+    setDigestSettingsDoc(restored.settings);
+    setDigestLogs(restored.digestLogs);
+  };
+
+  const handleConnectSyncSecret = async (rawSecret: string) => {
+    const clean = normalizeSyncSecret(rawSecret);
+    saveSyncSecret(clean);
+    setSyncError(null);
+    setSyncBannerMessage(null);
+    setSyncSecret(clean);
+  };
+
+  const handleDisconnectSyncLink = () => {
+    clearSavedSyncSecret();
+    setSyncSecret(null);
+    setWorkspaceId(null);
+    setSyncStatus('idle');
+    setSyncError(null);
+    setSyncBannerMessage(null);
+    setSyncModalOpen(false);
+    if (!googleUser?.uid) {
+      setCloudSettingsExists(false);
+      setCloudReady(false);
+    }
     const restored = loadLocalWorkspace();
     setGoals(restored.goals);
     setLosses(restored.losses);
@@ -321,14 +467,14 @@ function SankalpaApp() {
       const next = goals.map((g) => (g.id === editingGoal.id ? { ...g, ...data } : g));
       setGoals(next);
       saveLocalGoals(next);
-      if (isCloudMode && user?.uid) {
-        await updateGoalDetails(user.uid, editingGoal.id, data);
+      if (activeScope) {
+        await updateGoalDetails(activeScope, editingGoal.id, data);
       }
     } else {
       const newId = makeLocalId('goal');
       const created: Goal = {
         id: newId,
-        ownerId: user?.uid || LOCAL_OWNER_ID,
+        ownerId: activeOwnerId,
         ...data,
         completedDate: '',
         completionNotes: '',
@@ -336,8 +482,8 @@ function SankalpaApp() {
       const next = [created, ...goals];
       setGoals(next);
       saveLocalGoals(next);
-      if (isCloudMode && user?.uid) {
-        await createGoal(user.uid, { ...data, completedDate: '', completionNotes: '' }, newId);
+      if (activeScope) {
+        await createGoal(activeScope, { ...data, completedDate: '', completionNotes: '' }, newId);
       }
     }
   };
@@ -351,8 +497,8 @@ function SankalpaApp() {
     );
     setGoals(next);
     saveLocalGoals(next);
-    if (isCloudMode && user?.uid) {
-      await markGoalDone(user.uid, goalId, cleanDate, notes);
+    if (activeScope) {
+      await markGoalDone(activeScope, goalId, cleanDate, notes);
     }
   };
 
@@ -362,8 +508,8 @@ function SankalpaApp() {
     );
     setGoals(next);
     saveLocalGoals(next);
-    if (isCloudMode && user?.uid) {
-      await updateDoneGoalNotes(user.uid, goalId, date, notes);
+    if (activeScope) {
+      await updateDoneGoalNotes(activeScope, goalId, date, notes);
     }
   };
 
@@ -373,8 +519,8 @@ function SankalpaApp() {
     );
     setGoals(next);
     saveLocalGoals(next);
-    if (isCloudMode && user?.uid) {
-      await reopenDoneGoal(user.uid, goalId);
+    if (activeScope) {
+      await reopenDoneGoal(activeScope, goalId);
     }
   };
 
@@ -382,8 +528,8 @@ function SankalpaApp() {
     const next = goals.map((g) => (g.id === goal.id ? { ...g, status: 'active' as const } : g));
     setGoals(next);
     saveLocalGoals(next);
-    if (isCloudMode && user?.uid) {
-      await updateGoalDetails(user.uid, goal.id, { status: 'active' });
+    if (activeScope) {
+      await updateGoalDetails(activeScope, goal.id, { status: 'active' });
     }
   };
 
@@ -396,22 +542,22 @@ function SankalpaApp() {
         const next = goals.filter((g) => g.id !== id);
         setGoals(next);
         saveLocalGoals(next);
-        if (isCloudMode && user?.uid) await deleteGoal(user.uid, id);
+        if (activeScope) await deleteGoal(activeScope, id);
       } else if (kind === 'loss') {
         const next = losses.filter((l) => l.id !== id);
         setLosses(next);
         saveLocalLosses(next);
-        if (isCloudMode && user?.uid) await deleteLossEntry(user.uid, id);
+        if (activeScope) await deleteLossEntry(activeScope, id);
       } else if (kind === 'trade') {
         const next = trades.filter((t) => t.id !== id);
         setTrades(next);
         saveLocalTrades(next);
-        if (isCloudMode && user?.uid) await deleteTradeEntry(user.uid, id);
+        if (activeScope) await deleteTradeEntry(activeScope, id);
       } else if (kind === 'budget') {
         const next = budgetItems.filter((b) => b.id !== id);
         setBudgetItems(next);
         saveLocalBudgetItems(next);
-        if (isCloudMode && user?.uid) await deleteBudgetItem(user.uid, id);
+        if (activeScope) await deleteBudgetItem(activeScope, id);
       }
       setPendingDelete(null);
     } finally {
@@ -424,13 +570,13 @@ function SankalpaApp() {
     const created: LossEntry = {
       ...entry,
       id: newId,
-      ownerId: user?.uid || LOCAL_OWNER_ID,
+      ownerId: activeOwnerId,
     };
     const next = [created, ...losses];
     setLosses(next);
     saveLocalLosses(next);
-    if (isCloudMode && user?.uid) {
-      await createLossEntry(user.uid, entry, newId);
+    if (activeScope) {
+      await createLossEntry(activeScope, entry, newId);
     }
   };
 
@@ -439,13 +585,13 @@ function SankalpaApp() {
     const created: TradeEntry = {
       ...t,
       id: newId,
-      ownerId: user?.uid || LOCAL_OWNER_ID,
+      ownerId: activeOwnerId,
     };
     const next = [created, ...trades].sort((a, b) => b.tradeDate.localeCompare(a.tradeDate));
     setTrades(next);
     saveLocalTrades(next);
-    if (isCloudMode && user?.uid) {
-      await createTradeEntry(user.uid, t, newId);
+    if (activeScope) {
+      await createTradeEntry(activeScope, t, newId);
     }
   };
 
@@ -457,8 +603,8 @@ function SankalpaApp() {
     const next = trades.map((t) => (t.id === id ? { ...t, [field]: val } : t));
     setTrades(next);
     saveLocalTrades(next);
-    if (isCloudMode && user?.uid) {
-      await toggleTradeFlag(user.uid, id, field, val);
+    if (activeScope) {
+      await toggleTradeFlag(activeScope, id, field, val);
     }
   };
 
@@ -469,13 +615,13 @@ function SankalpaApp() {
     const created: BudgetItem = {
       ...b,
       id: newId,
-      ownerId: user?.uid || LOCAL_OWNER_ID,
+      ownerId: activeOwnerId,
     };
     const next = [...budgetItems, created];
     setBudgetItems(next);
     saveLocalBudgetItems(next);
-    if (isCloudMode && user?.uid) {
-      await createBudgetItem(user.uid, b, newId);
+    if (activeScope) {
+      await createBudgetItem(activeScope, b, newId);
     }
   };
 
@@ -486,20 +632,20 @@ function SankalpaApp() {
     const next = budgetItems.map((b) => (b.id === id ? { ...b, ...patch } : b));
     setBudgetItems(next);
     saveLocalBudgetItems(next);
-    if (isCloudMode && user?.uid) {
-      await updateBudgetItem(user.uid, id, patch);
+    if (activeScope) {
+      await updateBudgetItem(activeScope, id, patch);
     }
   };
 
   const handleSaveSettings = async (nextSettings: Omit<DigestSettings, 'ownerId' | 'updatedAt'>) => {
     const merged: DigestSettings = {
       ...nextSettings,
-      ownerId: user?.uid || LOCAL_OWNER_ID,
+      ownerId: activeOwnerId,
     };
     setDigestSettingsDoc(merged);
     saveLocalSettings(merged);
-    if (isCloudMode && user?.uid) {
-      await saveDigestSettings(user.uid, nextSettings, cloudSettingsExists);
+    if (activeScope) {
+      await saveDigestSettings(activeScope, nextSettings, cloudSettingsExists);
       setCloudSettingsExists(true);
     }
   };
@@ -538,7 +684,7 @@ function SankalpaApp() {
       const logId = makeLocalId('digest');
       const logEntry: DigestLog = {
         id: logId,
-        ownerId: user?.uid || LOCAL_OWNER_ID,
+        ownerId: activeOwnerId,
         digestType: pendingEmail.type,
         recipients: pendingEmail.recipients,
         subject: pendingEmail.subject,
@@ -549,9 +695,9 @@ function SankalpaApp() {
       setDigestLogs(nextLogs);
       saveLocalDigestLogs(nextLogs);
 
-      if (isCloudMode && user?.uid) {
+      if (activeScope) {
         await recordDigestLog(
-          user.uid,
+          activeScope,
           {
             digestType: pendingEmail.type,
             recipients: pendingEmail.recipients,
@@ -618,14 +764,38 @@ function SankalpaApp() {
         </nav>
 
         <div className="p-4 border-t border-[#DCE6E3]">
-          {isCloudMode ? (
+          {syncSecret ? (
+            <>
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F5E56]">
+                <Link2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {syncStatus === 'connected'
+                    ? 'Live sync active'
+                    : syncStatus === 'error'
+                    ? 'Setup needed'
+                    : 'Syncing…'}
+                </span>
+              </div>
+              <div className="text-[11px] text-[#6B7A8A] truncate mt-0.5">
+                Private Sync Link
+              </div>
+              <button
+                type="button"
+                onClick={() => setSyncModalOpen(true)}
+                className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] hover:bg-[#DCEBE8] border border-[#C6E0DB] rounded-lg transition-colors"
+              >
+                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Manage Sync Link
+              </button>
+            </>
+          ) : googleUser ? (
             <>
               <div className="flex items-center gap-1.5 text-xs font-semibold text-[#0F5E56]">
                 <Cloud className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{cloudReady ? 'Synced across devices' : 'Syncing…'}</span>
+                <span>{cloudReady ? 'Synced with Google' : 'Syncing…'}</span>
               </div>
               <div className="text-[11px] font-mono text-[#6B7A8A] truncate mt-0.5">
-                {user?.email || ''}
+                {googleUser.email || ''}
               </div>
               <button
                 type="button"
@@ -640,16 +810,23 @@ function SankalpaApp() {
             <>
               <div className="text-xs font-semibold text-[#16202A]">This device only</div>
               <div className="text-[11px] text-[#6B7A8A] mt-0.5">
-                Sign in once to sync phone &amp; PC
+                No Google login needed
               </div>
+              <button
+                type="button"
+                onClick={() => setSyncModalOpen(true)}
+                className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] hover:bg-[#DCEBE8] border border-[#C6E0DB] rounded-lg transition-colors"
+              >
+                <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                Set up Sync Link
+              </button>
               <button
                 type="button"
                 onClick={handleConnectGoogle}
                 disabled={isConnectingGoogle}
-                className="mt-3 w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] hover:bg-[#DCEBE8] border border-[#C6E0DB] rounded-lg transition-colors disabled:opacity-60"
+                className="mt-2 w-full text-[11px] font-medium text-[#6B7A8A] hover:text-[#0F5E56] hover:underline disabled:opacity-60"
               >
-                <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-                {isConnectingGoogle ? 'Connecting…' : 'Sync with Google'}
+                {isConnectingGoogle ? 'Connecting…' : 'or sync with Google'}
               </button>
             </>
           )}
@@ -696,7 +873,19 @@ function SankalpaApp() {
               })}
             </nav>
             <div className="p-4 border-t border-[#E1E6EB]">
-              {isCloudMode ? (
+              {syncSecret ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    setSyncModalOpen(true);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] border border-[#C6E0DB] rounded-lg"
+                >
+                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Manage Sync Link
+                </button>
+              ) : googleUser ? (
                 <button
                   type="button"
                   onClick={handleDisconnectGoogle}
@@ -706,15 +895,27 @@ function SankalpaApp() {
                   Sign out
                 </button>
               ) : (
-                <button
-                  type="button"
-                  onClick={handleConnectGoogle}
-                  disabled={isConnectingGoogle}
-                  className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] border border-[#C6E0DB] rounded-lg"
-                >
-                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isConnectingGoogle ? 'Connecting…' : 'Sync with Google'}
-                </button>
+                <div className="space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      setSyncModalOpen(true);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 px-3 py-2 text-xs font-semibold text-[#0F5E56] bg-[#E9F3F1] border border-[#C6E0DB] rounded-lg"
+                  >
+                    <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    Set up Sync Link
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleConnectGoogle}
+                    disabled={isConnectingGoogle}
+                    className="w-full text-[11px] font-medium text-[#6B7A8A] hover:text-[#0F5E56]"
+                  >
+                    {isConnectingGoogle ? 'Connecting…' : 'or sync with Google'}
+                  </button>
+                </div>
               )}
             </div>
           </aside>
@@ -755,20 +956,41 @@ function SankalpaApp() {
         </header>
 
         <main className="flex-1 px-4 sm:px-6 py-4 max-w-[1360px] w-full mx-auto">
+          {syncBannerMessage && (
+            <div className="mb-3 px-3.5 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-between gap-2 text-xs text-[#065F46]">
+              <span>{syncBannerMessage}</span>
+              <button
+                type="button"
+                onClick={() => setSyncBannerMessage(null)}
+                aria-label="Dismiss message"
+                className="p-1 rounded hover:bg-black/5"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
           {!isCloudMode && !syncNoticeDismissed && (
             <div className="mb-3 px-3.5 py-2 rounded-xl bg-white/85 backdrop-blur-sm border border-[#FCD34D] flex flex-wrap items-center justify-between gap-2 text-xs text-[#78350F]">
               <span>
-                Currently saved on <strong>this device only</strong>. Sign in once with Google on your phone and computer so all tasks and money logs sync automatically.
+                Saved on <strong>this device only</strong>. Create a Private Sync Link once to keep phone &amp; computer synced — no Google login needed.
               </span>
               <div className="flex items-center gap-2 shrink-0">
                 <button
                   type="button"
+                  onClick={() => setSyncModalOpen(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F5E56] hover:bg-[#0A4640] text-white font-semibold transition-colors"
+                >
+                  <Link2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  Create Sync Link
+                </button>
+                <button
+                  type="button"
                   onClick={handleConnectGoogle}
                   disabled={isConnectingGoogle}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#0F5E56] hover:bg-[#0A4640] text-white font-semibold transition-colors disabled:opacity-60"
+                  className="px-2 py-1 rounded-lg text-[#0F5E56] hover:bg-black/5 font-semibold disabled:opacity-60"
                 >
-                  <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
-                  {isConnectingGoogle ? 'Connecting…' : 'Sync with Google'}
+                  {isConnectingGoogle ? 'Connecting…' : 'or Google'}
                 </button>
                 <button
                   type="button"
@@ -937,6 +1159,16 @@ function SankalpaApp() {
         busy={sendingEmail}
         onCancel={() => setPendingEmail(null)}
         onConfirm={handleConfirmSendEmail}
+      />
+
+      <SyncLinkModal
+        open={syncModalOpen}
+        activeSecret={syncSecret}
+        syncStatus={syncStatus}
+        syncError={syncError}
+        onClose={() => setSyncModalOpen(false)}
+        onConnectSecret={handleConnectSyncSecret}
+        onDisconnect={handleDisconnectSyncLink}
       />
     </div>
   );

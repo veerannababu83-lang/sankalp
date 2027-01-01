@@ -200,6 +200,18 @@
         "summaryText",
         "createdAt"
       ]
+    },
+    "WorkspaceMeta": {
+      "title": "WorkspaceMeta",
+      "description": "Metadata document for a Private Sync Link workspace keyed by a 64-hex SHA-256 hash.",
+      "type": "object",
+      "properties": {
+        "workspaceId": { "type": "string", "pattern": "^[a-f0-9]{64}$", "minLength": 64, "maxLength": 64 },
+        "label": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["workspaceId", "label", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -226,6 +238,34 @@
     "/users/{userId}/digestLogs/{logId}": {
       "schema": { "$ref": "#/entities/DigestLog" },
       "description": "Per-user record of sent Gmail digest emails."
+    },
+    "/workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/WorkspaceMeta" },
+      "description": "Shared Private Sync Link workspace keyed by SHA-256 hash of user's secret sync code."
+    },
+    "/workspaces/{workspaceId}/goals/{goalId}": {
+      "schema": { "$ref": "#/entities/Goal" },
+      "description": "Workspace-synced active, future, and completed goals."
+    },
+    "/workspaces/{workspaceId}/losses/{lossId}": {
+      "schema": { "$ref": "#/entities/LossEntry" },
+      "description": "Workspace-synced stock losses, rent loss, health and relationship reflections."
+    },
+    "/workspaces/{workspaceId}/trades/{tradeId}": {
+      "schema": { "$ref": "#/entities/TradeEntry" },
+      "description": "Workspace-synced daily stock trades and profit logs."
+    },
+    "/workspaces/{workspaceId}/budgetItems/{itemId}": {
+      "schema": { "$ref": "#/entities/BudgetItem" },
+      "description": "Workspace-synced monthly budget and OD/credit card checks."
+    },
+    "/workspaces/{workspaceId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/DigestSettings" },
+      "description": "Workspace-synced digest recipients, schedule, and seed flag."
+    },
+    "/workspaces/{workspaceId}/digestLogs/{logId}": {
+      "schema": { "$ref": "#/entities/DigestLog" },
+      "description": "Workspace-synced digest send history."
     }
   }
 }
